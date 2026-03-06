@@ -1,10 +1,11 @@
 """
 Uses Claude to generate tweets in MaxHeadInjury's voice.
+Integrates with memory.py to avoid repetition and learn from engagement.
 """
 
-import random
 import anthropic
 from bot.persona import SYSTEM_PROMPT, ORIGINAL_TWEET_PROMPTS, REPLY_SYSTEM_ADDENDUM
+from bot.memory import weighted_prompt_choice, get_recent_tweets
 
 
 def _call_claude(system: str, user_prompt: str) -> str:
@@ -22,10 +23,26 @@ def _call_claude(system: str, user_prompt: str) -> str:
     return tweet[:280]
 
 
-def generate_original_tweet() -> str:
-    """Generate a fresh original tweet."""
-    prompt = random.choice(ORIGINAL_TWEET_PROMPTS)
-    return _call_claude(SYSTEM_PROMPT, prompt)
+def generate_original_tweet() -> tuple[str, str]:
+    """
+    Generate a fresh original tweet.
+    Returns (tweet_text, prompt_used) so the caller can log it.
+    Picks prompts weighted by past engagement, and passes recent tweets
+    to Claude so it avoids repeating itself.
+    """
+    prompt = weighted_prompt_choice(ORIGINAL_TWEET_PROMPTS)
+
+    recent = get_recent_tweets(20)
+    avoid_block = ""
+    if recent:
+        recent_str = "\n".join(f"- {t}" for t in recent[:10])
+        avoid_block = (
+            f"\n\nRECENT TWEETS (do NOT repeat these ideas or phrasings):\n{recent_str}"
+        )
+
+    system = SYSTEM_PROMPT + avoid_block
+    tweet = _call_claude(system, prompt)
+    return tweet, prompt
 
 
 def generate_reply(original_tweet_text: str, author_handle: str) -> str:

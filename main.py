@@ -20,7 +20,8 @@ log = logging.getLogger("MaxHeadInjury")
 
 from bot import twitter_client as tc
 from bot import tweet_generator as tg
-from bot.engagement import handle_mentions, engage_with_sec_tweets
+from bot.engagement import handle_mentions, engage_with_sec_tweets, refresh_tweet_metrics
+from bot.memory import init_db, log_tweet
 
 DRY_RUN = os.getenv("DRY_RUN", "false").lower() == "true"
 POST_ONLY = os.getenv("POST_ONLY", "false").lower() == "true"
@@ -34,9 +35,10 @@ last_mention_id: str | None = None
 
 def job_post_original():
     log.info("--- Generating original tweet ---")
-    tweet = tg.generate_original_tweet()
+    tweet, prompt = tg.generate_original_tweet()
     log.info(f"Tweet: {tweet}")
-    tc.post_tweet(client, tweet, dry_run=DRY_RUN)
+    tweet_id = tc.post_tweet(client, tweet, dry_run=DRY_RUN)
+    log_tweet(tweet_id, prompt, tweet)
 
 
 def job_handle_mentions():
@@ -55,6 +57,7 @@ def job_engage_sec():
 def main():
     global bot_user_id
 
+    init_db()
     log.info("MaxHeadInjury bot starting up...")
     if DRY_RUN:
         log.info("*** DRY RUN MODE — no tweets will actually be posted ***")
@@ -77,6 +80,8 @@ def main():
     scheduler = BlockingScheduler(timezone="America/New_York")
 
     scheduler.add_job(job_post_original, "interval", minutes=POST_INTERVAL, id="original_tweet")
+    # Metrics refresh runs always — silently no-ops on free tier
+    scheduler.add_job(lambda: refresh_tweet_metrics(client), "interval", hours=6, id="metrics_refresh")
     if not POST_ONLY:
         scheduler.add_job(job_handle_mentions, "interval", minutes=15, id="mentions")
         scheduler.add_job(job_engage_sec, "interval", minutes=ENGAGE_INTERVAL, id="sec_engagement")

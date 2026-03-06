@@ -7,6 +7,7 @@ import random
 from bot import twitter_client as tc
 from bot import tweet_generator as tg
 from bot.persona import ENGAGEMENT_TARGETS
+from bot.memory import update_metrics, _conn
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,41 @@ def handle_mentions(client, bot_user_id: str, since_id: str | None, dry_run: boo
             newest_id = tweet_id
 
     return newest_id
+
+
+def refresh_tweet_metrics(client) -> None:
+    """
+    Pull engagement metrics for recent tweets and update the DB.
+    Requires paid X API tier — silently skips if access is denied.
+    This is what teaches the bot which topics land best.
+    """
+    with _conn() as con:
+        rows = con.execute(
+            "SELECT tweet_id FROM tweets WHERE tweet_id IS NOT NULL ORDER BY posted_at DESC LIMIT 50"
+        ).fetchall()
+
+    tweet_ids = [r["tweet_id"] for r in rows if r["tweet_id"] != "dry_run_id"]
+    if not tweet_ids:
+        return
+
+    try:
+        response = client.get_tweets(
+            ids=tweet_ids,
+            tweet_fields=["public_metrics"],
+        )
+        if not response or not response.data:
+            return
+        for tweet in response.data:
+            m = tweet.public_metrics or {}
+            update_metrics(
+                str(tweet.id),
+                likes=m.get("like_count", 0),
+                retweets=m.get("retweet_count", 0),
+                replies=m.get("reply_count", 0),
+            )
+        log.info(f"Refreshed metrics for {len(response.data)} tweets")
+    except Exception as e:
+        log.debug(f"Metrics refresh skipped (likely free tier): {e}")
 
 
 def engage_with_sec_tweets(client, dry_run: bool, replies_per_run: int = 3) -> None:
