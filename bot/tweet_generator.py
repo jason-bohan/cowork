@@ -3,24 +3,44 @@ Uses Claude to generate tweets in MaxHeadInjury's voice.
 Integrates with memory.py to avoid repetition and learn from engagement.
 """
 
+import time
+import logging
 import anthropic
 from bot.persona import SYSTEM_PROMPT, ORIGINAL_TWEET_PROMPTS, REPLY_SYSTEM_ADDENDUM
 from bot.memory import weighted_prompt_choice, get_recent_tweets
 
+logger = logging.getLogger(__name__)
+
 
 def _call_claude(system: str, user_prompt: str) -> str:
     client = anthropic.Anthropic()
-    message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
-        max_tokens=120,
-        messages=[{"role": "user", "content": user_prompt}],
-        system=system,
-    )
-    tweet = message.content[0].text.strip()
-    # Strip quotes if Claude wrapped it in them
-    if tweet.startswith('"') and tweet.endswith('"'):
-        tweet = tweet[1:-1].strip()
-    return tweet[:280]
+    for attempt in range(4):
+        try:
+            message = client.messages.create(
+                model="claude-haiku-4-5-20251001",
+                max_tokens=120,
+                messages=[{"role": "user", "content": user_prompt}],
+                system=system,
+            )
+            tweet = message.content[0].text.strip()
+            # Strip quotes if Claude wrapped it in them
+            if tweet.startswith('"') and tweet.endswith('"'):
+                tweet = tweet[1:-1].strip()
+            return tweet[:280]
+        except anthropic.OverloadedError:
+            if attempt < 3:
+                wait = 30 * (2 ** attempt)
+                logger.warning(f"Claude overloaded, retrying in {wait}s (attempt {attempt + 1}/4)")
+                time.sleep(wait)
+            else:
+                raise
+        except anthropic.APIStatusError as e:
+            if e.status_code == 529 and attempt < 3:
+                wait = 30 * (2 ** attempt)
+                logger.warning(f"Claude overloaded (529), retrying in {wait}s (attempt {attempt + 1}/4)")
+                time.sleep(wait)
+            else:
+                raise
 
 
 def generate_original_tweet() -> tuple[str, str]:
@@ -32,12 +52,13 @@ def generate_original_tweet() -> tuple[str, str]:
     """
     prompt = weighted_prompt_choice(ORIGINAL_TWEET_PROMPTS)
 
-    recent = get_recent_tweets(20)
+    recent = get_recent_tweets(30)
     avoid_block = ""
     if recent:
-        recent_str = "\n".join(f"- {t}" for t in recent[:10])
+        recent_str = "\n".join(f"- {t}" for t in recent)
         avoid_block = (
-            f"\n\nRECENT TWEETS (do NOT repeat these ideas or phrasings):\n{recent_str}"
+            f"\n\nRECENT TWEETS (do NOT repeat these ideas, angles, or phrasings — "
+            f"find a completely different observation):\n{recent_str}"
         )
 
     system = SYSTEM_PROMPT + avoid_block

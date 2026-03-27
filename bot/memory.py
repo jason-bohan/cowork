@@ -114,6 +114,10 @@ def weighted_prompt_choice(all_prompts: list[str]) -> str:
     for p in all_prompts:
         weights.append(known.get(p, 1.0))  # unseen prompts get weight 1.0
 
+    # Cap max weight at 3x the min to prevent a few prompts dominating
+    min_w = min(weights)
+    weights = [min(w, min_w * 3) for w in weights]
+
     return random.choices(all_prompts, weights=weights, k=1)[0]
 
 
